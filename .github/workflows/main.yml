@@ -1,0 +1,64 @@
+name: Build Signed APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Find project folder
+        id: p
+        run: echo "dir=$(dirname "$(find . -name settings.gradle.kts -not -path './.git/*' | head -1)")" >> $GITHUB_OUTPUT
+
+      - name: Build release APK
+        working-directory: ${{ steps.p.outputs.dir }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Sign APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -e
+          APK=$(find . -path '*build/outputs/apk/release/*.apk' | head -1)
+          BT="$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -1)"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+            ALIAS="$KEY_ALIAS"; SP="$KEYSTORE_PASSWORD"; KP="$KEY_PASSWORD"
+          else
+            keytool -genkeypair -keystore release.jks -alias galox -keyalg RSA -keysize 2048 -validity 10000 -storepass galox123456 -keypass galox123456 -dname "CN=GALOX"
+            ALIAS=galox; SP=galox123456; KP=galox123456
+            touch generated.flag
+          fi
+          "$BT/zipalign" -f -p 4 "$APK" aligned.apk
+          "$BT/apksigner" sign --ks release.jks --ks-key-alias "$ALIAS" --ks-pass pass:"$SP" --key-pass pass:"$KP" --out GALOX-signed.apk aligned.apk
+          "$BT/apksigner" verify GALOX-signed.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GALOX-signed-apk
+          path: GALOX-signed.apk
+
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('generated.flag') != ''
+        with:
+          name: KEEP-SAFE-keystore
+          path: release.jks
