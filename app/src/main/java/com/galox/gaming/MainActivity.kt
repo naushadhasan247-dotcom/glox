@@ -14,8 +14,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -29,17 +27,42 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.galox.gaming.overlay.EdgePanelService
+import com.galox.gaming.recording.ScreenRecorderService
+import android.media.projection.MediaProjectionManager
+import android.Manifest
 
 private val Ink = Color(0xFF070A16)
 private val Panel = Color(0xFF121A2C)
 private val Violet = Color(0xFF963DFF)
 private val Cyan = Color(0xFF18D9FF)
 private val Gold = Color(0xFFFFC857)
-private val profiles = Boost.profiles
+private val profiles = listOf("Balanced", "Performance", "Ultra", "Ultra Max", "Max", "High Ultra", "High Max")
 data class GameItem(val label: String, val packageName: String)
 
 class MainActivity : ComponentActivity() {
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) requestScreenCapture() else android.widget.Toast.makeText(this, "Microphone permission is needed for commentary recording", android.widget.Toast.LENGTH_LONG).show()
+    }
+    private val captureConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val service = Intent(this, ScreenRecorderService::class.java).apply {
+                action = ScreenRecorderService.ACTION_START
+                putExtra(ScreenRecorderService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenRecorderService.EXTRA_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(this, service)
+            android.widget.Toast.makeText(this, "GALOX screen + microphone recording started", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun beginScreenRecording() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        else requestScreenCapture()
+    }
+    private fun requestScreenCapture() {
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        captureConsent.launch(manager.createScreenCaptureIntent())
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -57,26 +80,10 @@ fun GaloxApp(activity: Activity) {
     var games by remember { mutableStateOf(loadGames(context.packageManager, prefs.getStringSet("games", emptySet()) ?: emptySet())) }
     var notice by remember { mutableStateOf("") }
     var showPicker by remember { mutableStateOf(false) }
-    var search by remember { mutableStateOf("") }
     var selectedGame by remember { mutableStateOf<GameItem?>(null) }
-    var profileTick by remember { mutableIntStateOf(0) }
+    var search by remember { mutableStateOf("") }
     var performance by remember { mutableStateOf(prefs.getString("global_profile", "Balanced") ?: "Balanced") }
     fun saveGames(list: List<GameItem>) { games = list; prefs.edit().putStringSet("games", list.map { it.packageName }.toSet()).apply() }
-    fun play(game: GameItem) {
-        val launch = context.packageManager.getLaunchIntentForPackage(game.packageName)
-        if (launch == null) { notice = "App launch activity not found"; return }
-        prefs.edit().putString("last_game", game.packageName).apply()
-        val profile = Boost.effective(prefs, game.packageName)
-        val autoDnd = prefs.getBoolean("dnd_on_play", false)
-        Thread {
-            val msg = Boost.apply(context, prefs, game.packageName, profile)
-            if (autoDnd) Boost.enableDnd(context, prefs)
-            context.runOnUiThread {
-                if (profile != "Balanced") notice = "$profile: $msg"
-                context.startActivity(launch)
-            }
-        }.start()
-    }
     MaterialTheme(colorScheme = darkColorScheme(primary = Violet, secondary = Cyan, background = Ink, surface = Panel)) {
         Row(Modifier.fillMaxSize().background(Ink)) {
             NavigationRail(containerColor = Color(0xFF0B1020)) {
@@ -100,7 +107,7 @@ fun GaloxApp(activity: Activity) {
                         Spacer(Modifier.height(10.dp))
                         LazyColumn(Modifier.weight(1f)) {
                             items(games, key = { it.packageName }) { game ->
-                                val gameProfile = profileTick.let { Boost.effective(prefs, game.packageName) }
+                                val gameProfile = prefs.getString("profile_${game.packageName}", "Balanced") ?: "Balanced"
                                 Card(Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
                                     Column(Modifier.padding(12.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -110,7 +117,7 @@ fun GaloxApp(activity: Activity) {
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text("${gameProfile.uppercase()} PROFILE", color = Gold, fontSize = 9.sp, modifier = Modifier.weight(1f))
-                                            Button(onClick = { play(game) }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text("PLAY") }
+                                            Button(onClick = { val launch = context.packageManager.getLaunchIntentForPackage(game.packageName); if (launch != null) context.startActivity(launch) else notice = "App launch activity not found" }, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 4.dp)) { Text("PLAY") }
                                         }
                                     }
                                 }
@@ -120,7 +127,7 @@ fun GaloxApp(activity: Activity) {
                     }
                     "Aim" -> {
                         Text("MANUAL AIM & SWIPE PROFILES", color = Cyan, fontWeight = FontWeight.Bold)
-                        Text("Saved here and shown over your game from the Edge panel. Set them manually inside your game. No aimbot, auto-fire, macros or touch injection.", color = Color.LightGray, fontSize = 11.sp)
+                        Text("Reference values only. Set them manually inside your game. No aimbot, auto-fire, macros or touch injection.", color = Color.LightGray, fontSize = 11.sp)
                         Spacer(Modifier.height(10.dp))
                         val aimKeys = listOf("General", "Red Dot", "2x Scope", "4x Scope", "Sniper Scope", "Shotgun / Precision")
                         LazyColumn(Modifier.weight(1f)) {
@@ -138,7 +145,7 @@ fun GaloxApp(activity: Activity) {
                     }
                     "Edge" -> {
                         Text("EDGE SIDEBAR", color = Cyan, fontWeight = FontWeight.Bold)
-                        Text("Compact floating G handle. Allow display-over-other-apps permission before starting.", color = Color.LightGray, fontSize = 12.sp)
+                        Text("A thin edge marker only. Swipe/tap it to open the gaming panel; notification stays status-only.", color = Color.LightGray, fontSize = 12.sp)
                         Spacer(Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FilterChip(selected = side == "Left", onClick = { side = "Left"; prefs.edit().putString("side", side).apply() }, label = { Text("Left edge") }); FilterChip(selected = side == "Right", onClick = { side = "Right"; prefs.edit().putString("side", side).apply() }, label = { Text("Right edge") }) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FilterChip(selected = size == "Small", onClick = { size = "Small"; prefs.edit().putString("size", size).apply() }, label = { Text("Small") }); FilterChip(selected = size == "Medium", onClick = { size = "Medium"; prefs.edit().putString("size", size).apply() }, label = { Text("Medium") }) }
@@ -146,12 +153,22 @@ fun GaloxApp(activity: Activity) {
                         OutlinedButton(onClick = { context.stopService(Intent(context, EdgePanelService::class.java)); notice = "Edge Sidebar stopped" }, modifier = Modifier.fillMaxWidth()) { Text("Stop Sidebar") }
                     }
                     "Tools" -> {
-                        var sub by remember { mutableStateOf("Tools") }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = sub == "Tools", onClick = { sub = "Tools" }, label = { Text("Tools") })
-                            FilterChip(selected = sub == "Voice", onClick = { sub = "Voice" }, label = { Text("Voice Studio") })
+                        Text("GAMING TOOLS", color = Cyan, fontWeight = FontWeight.Bold)
+                        StatusCard("Multi-game library", "Select several installed launchable apps", true)
+                        StatusCard("Per-game profiles", "Save a separate profile for every selected app", true)
+                        StatusCard("Manual sensitivity", "Editable reference sliders; apply in game yourself", true)
+                        StatusCard("Floating Edge Sidebar", "Compact overlay, permission + persistent notification", true)
+                        StatusCard("Screen Recorder", "Real screen video + microphone recording; saved to Movies/GALOX", true)
+                        Button(onClick = { (activity as? MainActivity)?.beginScreenRecording() }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.FiberManualRecord, null); Text("  Start Screen Recording")
                         }
-                        if (sub == "Voice") VoicePage(context) { notice = it } else ToolsPage(context, prefs) { notice = it }
+                        OutlinedButton(onClick = {
+                            ContextCompat.startForegroundService(context, Intent(context, ScreenRecorderService::class.java).setAction(ScreenRecorderService.ACTION_STOP))
+                            notice = "Stopping recording…"
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Stop Recording") }
+                        Text("Audio note: this recorder captures the microphone. Android/game capture policies can block internal game audio and teammate voice; this build does not claim those tracks are captured.", color = Gold, fontSize = 10.sp)
+                        StatusCard("Realtime game voice changer", "Android does not let normal apps replace another game's mic input", false)
+                        StatusCard("FPS / temperature boost", "No false FPS reading or forced CPU/GPU claims", false)
                     }
                     else -> {
                         Text("GAMING COMMAND CENTER", color = Cyan, fontWeight = FontWeight.Bold)
@@ -166,12 +183,12 @@ fun GaloxApp(activity: Activity) {
                         Text("GLOBAL PERFORMANCE PRESET", color = Cyan, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         profiles.forEach { preset ->
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                RadioButton(selected = performance == preset, onClick = { performance = preset; prefs.edit().putString("global_profile", preset).apply(); profileTick++ })
+                                RadioButton(selected = performance == preset, onClick = { performance = preset; prefs.edit().putString("global_profile", preset).apply() })
                                 Text(preset, color = Color.White, modifier = Modifier.weight(1f))
                                 if (performance == preset) Text("ACTIVE", color = Cyan, fontSize = 9.sp)
                             }
                         }
-                        Text("When you press PLAY the preset really runs: ${Boost.describe(performance).lowercase()}. Android does not allow this app to force another game's FPS, CPU/GPU clocks or graphics quality.", color = Color.Gray, fontSize = 10.sp)
+                        Text("Profiles are saved locally. Android does not let a normal app force another game's FPS, CPU/GPU clocks, graphics quality or guarantee zero lag / headshots.", color = Color.Gray, fontSize = 10.sp)
                         Spacer(Modifier.height(8.dp))
                         StatusCard("Game Library", "${games.size} selected apps", true)
                         StatusCard("Edge Sidebar", "$side side · ${size.lowercase()} handle", true)
@@ -202,21 +219,16 @@ fun GaloxApp(activity: Activity) {
                 }, confirmButton = { TextButton(onClick = { showPicker = false }) { Text("DONE", color = Cyan) } })
         }
         selectedGame?.let { game ->
-            var chosen by remember(game.packageName) { mutableStateOf(Boost.effective(prefs, game.packageName)) }
+            var chosen by remember(game.packageName) { mutableStateOf(prefs.getString("profile_${game.packageName}", "Balanced") ?: "Balanced") }
             AlertDialog(onDismissRequest = { selectedGame = null }, containerColor = Panel,
                 title = { Text("${game.label} profile", color = Color.White) },
-                text = { Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) { Text("Choose what GALOX does on your phone when you press PLAY.", color = Color.LightGray, fontSize = 12.sp); profiles.forEach { p -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = chosen == p, onClick = { chosen = p }); Column { Text(p, color = Color.White); Text(Boost.describe(p), color = Color.Gray, fontSize = 9.sp) } } } } },
-                confirmButton = { TextButton(onClick = {
-                    prefs.edit().putString("profile_${game.packageName}", chosen).apply()
-                    if (Boost.needsDnd(chosen) && !Dnd.granted(context)) { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); notice = "Allow Do Not Disturb access for GALOX, then press PLAY" }
-                    else if (Boost.needsWriteSettings(chosen) && !Settings.System.canWrite(context)) { context.startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))); notice = "Allow Modify system settings for GALOX, then press PLAY" }
-                    else notice = "${game.label}: $chosen profile saved"
-                    profileTick++; selectedGame = null }) { Text("SAVE", color = Cyan) } })
+                text = { Column { Text("Choose a saved GALOX preset for this app.", color = Color.LightGray, fontSize = 12.sp); profiles.forEach { p -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = chosen == p, onClick = { chosen = p }); Text(p, color = Color.White) } } } },
+                confirmButton = { TextButton(onClick = { prefs.edit().putString("profile_${game.packageName}", chosen).apply(); selectedGame = null; notice = "${game.label}: $chosen profile saved" }) { Text("SAVE", color = Cyan) } })
         }
     }
 }
 
-@Composable fun StatusCard(title: String, detail: String, active: Boolean) {
+@Composable private fun StatusCard(title: String, detail: String, active: Boolean) {
     Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (active) Icons.Default.CheckCircle else Icons.Default.Info, null, tint = if (active) Cyan else Gold)

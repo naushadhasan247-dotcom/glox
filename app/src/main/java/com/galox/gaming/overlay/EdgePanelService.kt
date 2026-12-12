@@ -1,141 +1,179 @@
 package com.galox.gaming.overlay
 
 import android.app.*
+import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
-import android.os.Build
-import android.os.Handler
-import android.os.IBinder
-import android.os.Looper
-import android.provider.Settings
-import android.view.Gravity
-import android.view.View
-import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import com.galox.gaming.DeviceInfo
-import com.galox.gaming.Boost
-import com.galox.gaming.Dnd
-import com.galox.gaming.record.RecorderService
+import android.os.Build
+import android.os.IBinder
+import android.app.ActivityManager
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.*
+import android.view.animation.DecelerateInterpolator
+import com.galox.gaming.MainActivity
+import kotlin.math.abs
 
+/** Minimal edge handle + on-demand tools. Notification intentionally contains status only. */
 class EdgePanelService : Service() {
     private lateinit var wm: WindowManager
     private var handle: View? = null
     private var panel: View? = null
-    private var expanded = false
     private var side = "Right"
-    private var size = "Small"
-    private val ui = Handler(Looper.getMainLooper())
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-
+    private var expanded = false
+    private var mode = "Balanced"
+    private val modes = listOf("Balanced", "Performance", "Ultra", "Max", "High Ultra", "High Max")
+    private val violet = Color.rgb(139, 61, 255)
+    private val cyan = Color.rgb(24, 217, 255)
+    private val dark = Color.rgb(8, 13, 28)
     override fun onCreate() { super.onCreate(); wm = getSystemService(WINDOW_SERVICE) as WindowManager }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        side = intent?.getStringExtra("side") ?: side
-        size = intent?.getStringExtra("size") ?: size
-        startForeground(731, notification())
+        side = intent?.getStringExtra("side") ?: getSharedPreferences("galox", 0).getString("side", "Right") ?: "Right"
+        mode = getSharedPreferences("galox", 0).getString("global_profile", "Balanced") ?: "Balanced"
+        startForeground(731, statusNotification())
         showHandle()
         return START_STICKY
     }
-    private fun notification(): Notification {
-        val channel = "galox_edge"
-        if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(channel, "GALOX Edge Panel", NotificationManager.IMPORTANCE_LOW))
-        return Notification.Builder(this, channel).setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("GALOX Edge Panel active").setContentText("Tap the edge handle to open gaming tools").setOngoing(true).build()
+
+    private fun statusNotification(): Notification {
+        val channel = "galox_gaming_active"
+        if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "Gaming status", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Builder(this, channel)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("GALOX · Gaming Active")
+            .setContentText("Gaming panel is running")
+            .setContentIntent(open).setOngoing(true).build()
     }
-    private fun params(w: Int, h: Int, y: Int = 240): WindowManager.LayoutParams {
-        val gravity = if (side == "Left") Gravity.TOP or Gravity.LEFT else Gravity.TOP or Gravity.RIGHT
-        return WindowManager.LayoutParams(w, h, if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
+
+    private fun layoutParams(w: Int, h: Int, y: Int = 260): WindowManager.LayoutParams {
+        val gravity = Gravity.TOP or if (side == "Left") Gravity.LEFT else Gravity.RIGHT
+        return WindowManager.LayoutParams(w, h,
+            if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT).apply { this.gravity = gravity; this.y = y }
     }
-    private fun bg(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
-    private fun showHandle() {
-        removeViews()
-        val v = TextView(this).apply { text = "G"; textSize = 16f; setTextColor(Color.WHITE); gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; background = bg(Color.rgb(117, 42, 230), 24f); setOnClickListener { showPanel() } }
-        handle = v
-        val width = if (size == "Small") 30 else 38
-        wm.addView(v, params(width, 54))
+    private fun shape(color: Int, radius: Float, stroke: Int = violet) = GradientDrawable().apply {
+        setColor(color); cornerRadius = radius; setStroke(2, stroke)
+    }
+    private fun label(value: String, size: Float = 13f, color: Int = Color.WHITE) = TextView(this).apply {
+        text = value; textSize = size; setTextColor(color); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
-    private fun launch(intent: Intent?): Boolean {
-        if (intent == null) return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        startActivity(intent)
-        return true
+    private fun showHandle() {
+        removePanel()
+        handle?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        handle = null
+        // A narrow edge marker only: no logo, letter, or bulky button.
+        val pill = View(this).apply {
+            background = GradientDrawable().apply { setColor(Color.argb(220, 188, 139, 255)); cornerRadius = 18f; setStroke(1, cyan) }
+            var downX = 0f; var downY = 0f
+            setOnTouchListener { view, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> { downX = event.rawX; downY = event.rawY; true }
+                    MotionEvent.ACTION_MOVE -> true
+                    MotionEvent.ACTION_UP -> {
+                        val dx = event.rawX - downX
+                        val dy = event.rawY - downY
+                        // Tap opens; a deliberate inward swipe also opens. Vertical movement is ignored.
+                        val inward = if (side == "Right") dx < -18f else dx > 18f
+                        if (inward || (abs(dx) < 18f && abs(dy) < 24f)) showPanel()
+                        true
+                    }
+                    else -> true
+                }
+            }
+        }
+        handle = pill
+        wm.addView(pill, layoutParams(7, 58))
     }
 
     private fun showPanel() {
-        if (expanded) { showHandle(); return }
+        if (expanded) return
         expanded = true
         handle?.let { try { wm.removeView(it) } catch (_: Exception) {} }; handle = null
-        val prefs = getSharedPreferences("galox", 0)
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(14, 12, 14, 12); background = bg(Color.rgb(14, 18, 34), 24f) }
-        val head = TextView(this).apply { text = "♛  GALOX QUICK PANEL"; textSize = 14f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(0, 0, 0, 10) }
-        box.addView(head)
-        val info = TextView(this).apply { textSize = 11f; setTextColor(Color.rgb(24, 217, 255)); setPadding(0, 0, 0, 6); visibility = View.GONE }
-        box.addView(info)
-        fun show(text: String) { info.text = text; info.visibility = View.VISIBLE }
-        fun action(label: String, callback: (Button) -> Unit): Button {
-            val b = Button(this).apply { text = label; isAllCaps = false; setTextColor(Color.WHITE); setBackgroundColor(Color.rgb(43, 35, 78)) }
-            b.setOnClickListener { callback(b) }
-            box.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 48).apply { bottomMargin = 5 })
-            return b
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(13, 13, 13, 13)
+            background = shape(dark, 28f, cyan)
         }
-
-        action("Quick stats + ping") {
-            val s = DeviceInfo.read(this).summary()
-            show("$s\nPing: testing…")
-            Thread {
-                val p = DeviceInfo.ping("8.8.8.8")
-                ui.post { show("$s\nPing: ${p?.let { "$it ms" } ?: "failed"}") }
-            }.start()
-        }
-        action(if (Dnd.isOn(this)) "Do Not Disturb: ON (tap to turn off)" else "Do Not Disturb: OFF (tap to turn on)") { b ->
-            if (!Dnd.granted(this)) {
-                show("Allow Do Not Disturb access for GALOX first")
-                launch(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-            } else {
-                Dnd.set(this, !Dnd.isOn(this))
-                b.text = if (Dnd.isOn(this)) "Do Not Disturb: ON (tap to turn off)" else "Do Not Disturb: OFF (tap to turn on)"
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content, ScrollView.LayoutParams(-1, -2))
+            setOnTouchListener { _, event ->
+                // FLAG_WATCH_OUTSIDE_TOUCH delivers ACTION_OUTSIDE for taps anywhere beyond this panel.
+                if (event.action == MotionEvent.ACTION_OUTSIDE) { showHandle(); true } else false
             }
         }
-        action(if (RecorderService.running) "Stop recording" else "Recording: start in GALOX > Tools") {
-            if (RecorderService.running) {
-                startService(Intent(this, RecorderService::class.java).setAction(RecorderService.ACTION_STOP))
-                show("Recording stopped. Saved in Movies/GALOX")
-            } else show("Open GALOX > Tools > Start recording, then return to your game")
+        val root = content
+        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        header.addView(label("GALOX  /  GAME PANEL", 14f, cyan), LinearLayout.LayoutParams(0, -2, 1f))
+        val close = Button(this).apply { text = "×"; textSize = 18f; setTextColor(Color.WHITE); isAllCaps = false; setBackgroundColor(Color.TRANSPARENT); setOnClickListener { showHandle() } }
+        header.addView(close, LinearLayout.LayoutParams(42, 42)); root.addView(header)
+        root.addView(label("PERFORMANCE PROFILE", 10f, Color.LTGRAY))
+        val modeText = label("ACTIVE: $mode", 15f, Color.YELLOW); modeText.setPadding(0, 5, 0, 8); root.addView(modeText)
+        val modeGrid = GridLayout(this).apply { columnCount = 2 }
+        modes.forEach { item ->
+            val b = Button(this).apply {
+                text = item; isAllCaps = false; textSize = 11f; setTextColor(Color.WHITE)
+                setBackground(shape(if (item == mode) Color.rgb(64, 25, 110) else Color.rgb(23, 32, 54), 16f, if (item == mode) cyan else violet))
+                setOnClickListener {
+                    mode = item
+                    getSharedPreferences("galox", 0).edit().putString("global_profile", item).apply()
+                    modeText.text = "ACTIVE: $mode"
+                    Toast.makeText(this@EdgePanelService, "$item profile saved", Toast.LENGTH_SHORT).show()
+                }
+            }
+            modeGrid.addView(b, GridLayout.LayoutParams().apply { width = 0; height = 48; columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f); setMargins(3, 3, 3, 3) })
         }
-        action("Aim reference values") {
-            val labels = listOf("General", "Red Dot", "2x Scope", "4x Scope", "Sniper", "Shotgun")
-            val defaults = listOf(92f, 88f, 82f, 76f, 48f, 90f)
-            show(labels.indices.joinToString("\n") { i -> "${labels[i]}: ${prefs.getFloat("aim_$i", defaults[i]).toInt()}" })
+        root.addView(modeGrid)
+        root.addView(label("DEVICE STATUS", 10f, Color.LTGRAY).apply { setPadding(0, 9, 0, 4) })
+        val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val mem = ActivityManager.MemoryInfo(); am.getMemoryInfo(mem)
+        val totalMb = mem.totalMem / (1024 * 1024); val availMb = mem.availMem / (1024 * 1024)
+        val usedPct = if (totalMb > 0) ((totalMb - availMb) * 100 / totalMb).toInt() else 0
+        root.addView(label("Device RAM: $usedPct% used  ·  ${availMb} MB free", 12f, Color.WHITE))
+        root.addView(label("FPS: Not exposed by Android for this game", 11f, Color.LTGRAY).apply { setPadding(0, 4, 0, 0) })
+        root.addView(label("Game FPS / ping / GPU clocks are not fabricated", 9f, Color.GRAY).apply { setPadding(0, 2, 0, 8) })
+        fun action(text: String, desc: String, onClick: () -> Unit = {}) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(9, 7, 9, 7); background = shape(Color.rgb(19, 29, 49), 15f, Color.rgb(57, 73, 115)); setOnClickListener { onClick() } }
+            row.addView(label(text, 12f, Color.WHITE)); row.addView(label(desc, 9f, Color.LTGRAY))
+            root.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 5 })
         }
-        action("Restore phone settings") { show(Boost.restore(this, prefs)) }
-        action("Return to game") {
-            val pkg = prefs.getString("last_game", null)
-            val li = pkg?.let { packageManager.getLaunchIntentForPackage(it) }
-            if (launch(li)) showHandle() else show("No game launched from GALOX yet. Press PLAY in the Games tab first.")
+        action("One Tap Boost", "Opens Android app settings; no forced CPU/GPU overclock") {
+            try { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(android.net.Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
         }
-        action("Open GALOX") { launch(packageManager.getLaunchIntentForPackage(packageName)); showHandle() }
-        action("Close panel") { showHandle() }
-        action("Stop GALOX panel") { stopSelf() }
+        action("Screen Recorder", "Start from GALOX app to grant Android screen-capture consent") {
+            val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i)
+        }
+        action("Aim & Sensitivity", "Saved reference profiles · no aimbot or touch injection") {
+            val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i)
+        }
+        val footer = Button(this).apply { text = "CLOSE PANEL"; isAllCaps = false; setTextColor(Color.WHITE); setBackground(shape(Color.rgb(48, 22, 91), 18f, cyan)); setOnClickListener { showHandle() } }
+        root.addView(footer, LinearLayout.LayoutParams(-1, 46).apply { topMargin = 9 })
+        panel = scroll
+        val params = layoutParams(286, (resources.displayMetrics.heightPixels * 0.78f).toInt(), 110).apply {
+            flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        }
+        scroll.alpha = 0f
+        scroll.translationX = if (side == "Right") 34f else -34f
+        wm.addView(scroll, params)
+        scroll.animate().alpha(1f).translationX(0f).setDuration(145).setInterpolator(DecelerateInterpolator()).start()
+    }
 
-        val width = if (size == "Small") 230 else 270
-        box.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-        val maxH = (resources.displayMetrics.heightPixels * 0.85f).toInt()
-        val sv = ScrollView(this).apply { addView(box) }
-        panel = sv
-        wm.addView(sv, params(width, minOf(box.measuredHeight, maxH), 180))
+    private fun removePanel() {
+        panel?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        panel = null
+        expanded = false
     }
-    private fun removeViews() {
-        listOfNotNull(handle, panel).forEach { try { wm.removeView(it) } catch (_: Exception) {} }
-        handle = null; panel = null; expanded = false
-    }
-    override fun onDestroy() { removeViews(); super.onDestroy() }
+    private fun removeAll() { removePanel(); handle?.let { try { wm.removeView(it) } catch (_: Exception) {} }; handle = null }
+    override fun onDestroy() { removeAll(); super.onDestroy() }
     override fun onBind(intent: Intent?): IBinder? = null
 }
