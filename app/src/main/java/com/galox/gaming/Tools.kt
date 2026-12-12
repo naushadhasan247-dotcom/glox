@@ -46,6 +46,19 @@ private fun SwitchCard(title: String, detail: String, checked: Boolean, onChange
 }
 
 @Composable
+private fun ToolStatusCard(title: String, detail: String, active: Boolean) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontWeight = FontWeight.Bold)
+                Text(detail, color = Color.LightGray, fontSize = 11.sp)
+            }
+            Text("●", color = if (active) Cyan else Color.Gray, fontSize = 14.sp)
+        }
+    }
+}
+
+@Composable
 fun ColumnScope.ToolsPage(context: Context, prefs: SharedPreferences, onNotice: (String) -> Unit) {
     val stats = rememberDeviceStats(context)
     val scope = rememberCoroutineScope()
@@ -109,9 +122,9 @@ fun ColumnScope.ToolsPage(context: Context, prefs: SharedPreferences, onNotice: 
                 if (recMsg.isNotEmpty()) Text(recMsg, color = Cyan, fontSize = 10.sp)
             }
         }
-        StatusCard("Battery & temperature", "${stats.battery}% · ${"%.1f".format(stats.tempC)}°C${if (stats.charging) " · charging" else ""}", true)
-        StatusCard("Thermal state", "${stats.thermal} (reported by Android)", true)
-        StatusCard("Memory", "${stats.ramFreeMb} MB free of ${stats.ramTotalMb} MB · storage ${"%.1f".format(stats.storageFreeGb)} GB free", true)
+        ToolStatusCard("Battery & temperature", "${stats.battery}% · ${"%.1f".format(stats.tempC)}°C${if (stats.charging) " · charging" else ""}", true)
+        ToolStatusCard("Thermal state", "${stats.thermal} (reported by Android)", true)
+        ToolStatusCard("Memory", "${stats.ramFreeMb} MB free of ${stats.ramTotalMb} MB · storage ${"%.1f".format(stats.storageFreeGb)} GB free", true)
         Card(Modifier.fillMaxWidth().padding(vertical = 5.dp), colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
             Column(Modifier.padding(12.dp)) {
                 Text("Network ping", color = Color.White, fontWeight = FontWeight.Bold)
