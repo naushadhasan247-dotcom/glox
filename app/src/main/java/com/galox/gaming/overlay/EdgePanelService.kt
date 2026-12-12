@@ -106,7 +106,7 @@ class EdgePanelService : Service() {
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
-            addView(content, FrameLayout.LayoutParams(-1, -2))
+            addView(content, ScrollView.LayoutParams(-1, -2))
             setOnTouchListener { _, event ->
                 // FLAG_WATCH_OUTSIDE_TOUCH delivers ACTION_OUTSIDE for taps anywhere beyond this panel.
                 if (event.action == MotionEvent.ACTION_OUTSIDE) { showHandle(); true } else false
